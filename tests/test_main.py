@@ -12,6 +12,7 @@ from mock_llm import app as mock_app
 @pytest.fixture
 def gateway(monkeypatch):
     monkeypatch.delenv("LLM_API_URL", raising=False)
+    monkeypatch.delenv("DLP_POLICY", raising=False)
     upstream = Mock(return_value=httpx.Response(200, json={"response": "[Mock LLM] 테스트 응답"}))
 
     async def override_llm_client():
@@ -38,7 +39,10 @@ def test_chat_accepts_nonblank_prompt(prompt, gateway):
     response = client.post("/api/v1/chat", json={"prompt": prompt})
 
     assert response.status_code == 200
-    assert response.json() == {"response": "[Mock LLM] 테스트 응답"}
+    assert response.json() == {
+        "response": "[Mock LLM] 테스트 응답",
+        "security": {"policy": "block", "action": "allow", "detected_types": []},
+    }
     upstream.assert_called_once()
     forwarded = upstream.call_args.args[0]
     assert forwarded.method == "POST"
@@ -115,3 +119,86 @@ def test_mock_llm_returns_labeled_response():
 
     assert response.status_code == 200
     assert response.json() == {"response": "[Mock LLM] 테스트용 응답입니다."}
+
+
+@pytest.mark.parametrize(
+    ("policy", "prompt", "detected_types"),
+    [
+        (None, "lab-user@example.test", ["EMAIL"]),
+        ("block", "010-0000-0000", ["PHONE"]),
+        ("block", "사내기밀", ["CONFIDENTIAL"]),
+        ("mask", "사내 기밀 lab-user@example.test", ["EMAIL", "CONFIDENTIAL"]),
+        ("mask", "대외비", ["CONFIDENTIAL"]),
+        ("unknown", "lab-user@example.test", ["EMAIL"]),
+    ],
+)
+def test_dlp_blocks_without_calling_upstream(gateway, monkeypatch, policy, prompt, detected_types):
+    client, upstream = gateway
+    if policy is not None:
+        monkeypatch.setenv("DLP_POLICY", policy)
+
+    response = client.post("/api/v1/chat?DLP_POLICY=allow", json={
+        "prompt": prompt, "policy": "allow", "DLP_POLICY": "allow",
+    })
+
+    assert response.status_code == 403
+    assert response.json()["detail"]["security"] == {
+        "policy": "mask" if policy == "mask" else "block",
+        "action": "block",
+        "detected_types": detected_types,
+    }
+    for value in prompt.split():
+        assert value not in response.text
+    upstream.assert_not_called()
+
+
+@pytest.mark.parametrize("phone", ["010-0000-0000", "01000000000", "010 0000 0000"])
+def test_dlp_masks_all_matches_before_forwarding(gateway, monkeypatch, phone):
+    client, upstream = gateway
+    monkeypatch.setenv("DLP_POLICY", "mask")
+    email = "lab.user+demo@example.test"
+    response = client.post("/api/v1/chat", json={"prompt": f"  {email}, {phone}, {email}\n"})
+
+    assert response.status_code == 200
+    assert response.json()["security"] == {
+        "policy": "mask", "action": "mask", "detected_types": ["EMAIL", "PHONE"],
+    }
+    assert email not in response.text
+    assert phone not in response.text
+    upstream.assert_called_once()
+    assert json.loads(upstream.call_args.args[0].content) == {
+        "prompt": "  [EMAIL], [PHONE], [EMAIL]\n",
+    }
+
+
+def test_dlp_allow_reports_detection_and_forwards_original(gateway, monkeypatch):
+    client, upstream = gateway
+    monkeypatch.setenv("DLP_POLICY", "allow")
+    prompt = "사내기밀 lab-user@example.test 010-0000-0000"
+
+    response = client.post("/api/v1/chat", json={"prompt": prompt})
+
+    assert response.status_code == 200
+    assert response.json()["security"] == {
+        "policy": "allow", "action": "allow", "detected_types": ["EMAIL", "PHONE", "CONFIDENTIAL"],
+    }
+    assert prompt not in response.text
+    upstream.assert_called_once()
+    assert json.loads(upstream.call_args.args[0].content) == {"prompt": prompt}
+
+
+@pytest.mark.parametrize("body", [
+    '{"prompt": ["lab-user@example.test"]}',
+    '{"lab-user@example.test": "010-0000-0000"}',
+    '{"prompt": "lab-user@example.test 010-0000-0000"',
+])
+def test_validation_response_omits_sensitive_input(gateway, body, caplog):
+    client, upstream = gateway
+
+    response = client.post("/api/v1/chat", content=body, headers={"Content-Type": "application/json"})
+
+    assert response.status_code == 422
+    for value in ("lab-user@example.test", "010-0000-0000"):
+        assert value not in response.text
+        assert value not in caplog.text
+    upstream.assert_not_called()

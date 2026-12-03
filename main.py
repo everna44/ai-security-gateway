@@ -4,11 +4,28 @@ from typing import Annotated
 
 import httpx
 from fastapi import Depends, FastAPI, HTTPException
+from fastapi.exceptions import RequestValidationError
+from fastapi.responses import JSONResponse
 from pydantic import BaseModel, StrictStr, field_validator
+from starlette.requests import Request
+
+from security import SecurityResult, inspect_prompt
 
 app = FastAPI(title="AI Security Gateway")
 DEFAULT_LLM_API_URL = "http://127.0.0.1:8001/generate"
 LLM_TIMEOUT_SECONDS = 5.0
+
+
+@app.exception_handler(RequestValidationError)
+async def invalid_request(_request: Request, exc: RequestValidationError) -> JSONResponse:
+    detail = [
+        {
+            "loc": ["body", "prompt"] if error["loc"] == ("body", "prompt") else ["body"],
+            "msg": "요청 본문 또는 prompt 값이 올바르지 않습니다.",
+        }
+        for error in exc.errors()
+    ]
+    return JSONResponse(status_code=422, content={"detail": detail})
 
 
 class ChatRequest(BaseModel):
@@ -31,21 +48,33 @@ class ChatResponse(BaseModel):
     response: StrictStr
 
 
+class GatewayResponse(ChatResponse):
+    security: SecurityResult
+
+
 async def get_llm_client() -> AsyncIterator[httpx.AsyncClient]:
     async with httpx.AsyncClient(timeout=LLM_TIMEOUT_SECONDS) as client:
         yield client
 
 
-@app.post("/api/v1/chat")
+@app.post("/api/v1/chat", responses={403: {"description": "DLP 정책에 따라 차단됨"}})
 async def chat(
     request: ChatRequest,
     client: Annotated[httpx.AsyncClient, Depends(get_llm_client)],
-) -> ChatResponse:
+) -> GatewayResponse:
+    prompt, security = inspect_prompt(request.prompt)
+    if prompt is None:
+        raise HTTPException(
+            403,
+            {"message": "DLP 정책에 따라 요청이 차단되었습니다.", "security": vars(security)},
+        )
+
     url = os.getenv("LLM_API_URL", DEFAULT_LLM_API_URL)
     try:
-        upstream = await client.post(url, json={"prompt": request.prompt})
+        upstream = await client.post(url, json={"prompt": prompt})
         upstream.raise_for_status()
-        return ChatResponse.model_validate(upstream.json())
+        result = ChatResponse.model_validate(upstream.json())
+        return GatewayResponse(response=result.response, security=security)
     except httpx.TimeoutException as exc:
         raise HTTPException(504, "LLM 응답 시간이 초과되었습니다.") from exc
     except (httpx.HTTPError, httpx.InvalidURL, ValueError) as exc:

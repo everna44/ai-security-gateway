@@ -1,0 +1,49 @@
+============================= test session starts ==============================
+platform linux -- Python 3.12.3, pytest-9.2.0, pluggy-1.7.0 -- /home/everna44/ai-security-gateway/aigw_env/bin/python
+cachedir: .pytest_cache
+rootdir: /home/everna44/ai-security-gateway
+plugins: anyio-4.16.0
+collecting ... collected 34 items
+
+tests/test_main.py::test_health_returns_ok PASSED                        [  2%]
+tests/test_main.py::test_chat_accepts_nonblank_prompt[\uc548\ub155\ud558\uc138\uc694] PASSED [  5%]
+tests/test_main.py::test_chat_accepts_nonblank_prompt[  \uc548\ub155\ud558\uc138\uc694\n] PASSED [  8%]
+tests/test_main.py::test_chat_rejects_invalid_prompt[payload0] PASSED    [ 11%]
+tests/test_main.py::test_chat_rejects_invalid_prompt[payload1] PASSED    [ 14%]
+tests/test_main.py::test_chat_rejects_invalid_prompt[payload2] PASSED    [ 17%]
+tests/test_main.py::test_chat_rejects_invalid_prompt[payload3] PASSED    [ 20%]
+tests/test_main.py::test_chat_rejects_invalid_prompt[payload4] PASSED    [ 23%]
+tests/test_main.py::test_chat_rejects_invalid_prompt[payload5] PASSED    [ 26%]
+tests/test_main.py::test_chat_rejects_invalid_prompt[payload6] PASSED    [ 29%]
+tests/test_main.py::test_chat_rejects_invalid_prompt[payload7] PASSED    [ 32%]
+tests/test_main.py::test_chat_uses_configured_url PASSED                 [ 35%]
+tests/test_main.py::test_chat_handles_transport_errors[ConnectError-502] PASSED [ 38%]
+tests/test_main.py::test_chat_handles_transport_errors[ConnectTimeout-504] PASSED [ 41%]
+tests/test_main.py::test_chat_handles_transport_errors[ReadTimeout-504] PASSED [ 44%]
+tests/test_main.py::test_chat_handles_invalid_upstream_response[upstream_response0] PASSED [ 47%]
+tests/test_main.py::test_chat_handles_invalid_upstream_response[upstream_response1] PASSED [ 50%]
+tests/test_main.py::test_chat_handles_invalid_upstream_response[upstream_response2] PASSED [ 52%]
+tests/test_main.py::test_chat_handles_invalid_upstream_response[upstream_response3] PASSED [ 55%]
+tests/test_main.py::test_chat_handles_invalid_upstream_response[upstream_response4] PASSED [ 58%]
+tests/test_main.py::test_mock_llm_returns_labeled_response PASSED        [ 61%]
+tests/test_main.py::test_dlp_blocks_without_calling_upstream[None-lab-user@example.test-detected_types0] PASSED [ 64%]
+tests/test_main.py::test_dlp_blocks_without_calling_upstream[block-010-0000-0000-detected_types1] PASSED [ 67%]
+tests/test_main.py::test_dlp_blocks_without_calling_upstream[block-\uc0ac\ub0b4\uae30\ubc00-detected_types2] PASSED [ 70%]
+tests/test_main.py::test_dlp_blocks_without_calling_upstream[mask-\uc0ac\ub0b4 \uae30\ubc00 lab-user@example.test-detected_types3] PASSED [ 73%]
+tests/test_main.py::test_dlp_blocks_without_calling_upstream[mask-\ub300\uc678\ube44-detected_types4] PASSED [ 76%]
+tests/test_main.py::test_dlp_blocks_without_calling_upstream[unknown-lab-user@example.test-detected_types5] PASSED [ 79%]
+tests/test_main.py::test_dlp_masks_all_matches_before_forwarding[010-0000-0000] PASSED [ 82%]
+tests/test_main.py::test_dlp_masks_all_matches_before_forwarding[01000000000] PASSED [ 85%]
+tests/test_main.py::test_dlp_masks_all_matches_before_forwarding[010 0000 0000] PASSED [ 88%]
+tests/test_main.py::test_dlp_allow_reports_detection_and_forwards_original PASSED [ 91%]
+tests/test_main.py::test_validation_response_omits_sensitive_input[{"prompt": ["lab-user@example.test"]}] PASSED [ 94%]
+tests/test_main.py::test_validation_response_omits_sensitive_input[{"lab-user@example.test": "010-0000-0000"}] PASSED [ 97%]
+tests/test_main.py::test_validation_response_omits_sensitive_input[{"prompt": "lab-user@example.test 010-0000-0000"] PASSED [100%]
+
+=============================== warnings summary ===============================
+aigw_env/lib/python3.12/site-packages/fastapi/testclient.py:1
+  /home/everna44/ai-security-gateway/aigw_env/lib/python3.12/site-packages/fastapi/testclient.py:1: StarletteDeprecationWarning: Using `httpx` with `starlette.testclient` is deprecated; install `httpx2` instead.
+    from starlette.testclient import TestClient as TestClient  # noqa
+
+-- Docs: https://docs.pytest.org/en/stable/how-to/capture-warnings.html
+======================== 34 passed, 1 warning in 0.41s =========================

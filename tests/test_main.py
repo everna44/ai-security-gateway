@@ -1,4 +1,5 @@
 import json
+from secrets import token_urlsafe
 from unittest.mock import Mock
 
 import httpx
@@ -10,7 +11,14 @@ from mock_llm import app as mock_app
 
 
 @pytest.fixture
-def gateway(monkeypatch):
+def gateway_api_key(monkeypatch):
+    api_key = token_urlsafe()
+    monkeypatch.setenv("GATEWAY_API_KEY", api_key)
+    return api_key
+
+
+@pytest.fixture
+def gateway(monkeypatch, gateway_api_key):
     monkeypatch.delenv("LLM_API_URL", raising=False)
     monkeypatch.delenv("DLP_POLICY", raising=False)
     upstream = Mock(return_value=httpx.Response(200, json={"response": "[Mock LLM] 테스트 응답"}))
@@ -20,12 +28,13 @@ def gateway(monkeypatch):
             yield llm_client
 
     monkeypatch.setitem(app.dependency_overrides, get_llm_client, override_llm_client)
-    with TestClient(app) as client:
+    with TestClient(app, headers={"X-API-Key": gateway_api_key}) as client:
         yield client, upstream
 
 
 def test_health_returns_ok(gateway):
     client, upstream = gateway
+    client.headers.clear()
     response = client.get("/health")
 
     assert response.status_code == 200
@@ -45,9 +54,59 @@ def test_chat_accepts_nonblank_prompt(prompt, gateway):
     }
     upstream.assert_called_once()
     forwarded = upstream.call_args.args[0]
+    assert "X-API-Key" not in forwarded.headers
     assert forwarded.method == "POST"
     assert str(forwarded.url) == "http://127.0.0.1:8001/generate"
     assert json.loads(forwarded.content) == {"prompt": prompt}
+
+
+@pytest.mark.parametrize(
+    ("configured", "supplied"),
+    [(True, None), (True, ""), (True, "invalid-test-key"), (True, "\xff"),
+     (False, None), (False, "invalid-test-key"), ("", "invalid-test-key")],
+)
+def test_chat_rejects_unauthenticated_requests(
+    gateway, gateway_api_key, monkeypatch, caplog, configured, supplied
+):
+    client, upstream = gateway
+    del client.headers["X-API-Key"]
+    if configured is False:
+        monkeypatch.delenv("GATEWAY_API_KEY")
+    elif configured == "":
+        monkeypatch.setenv("GATEWAY_API_KEY", "")
+    inspect_prompt = Mock()
+    monkeypatch.setattr("main.inspect_prompt", inspect_prompt)
+    headers = {} if supplied is None else {b"X-API-Key": supplied.encode("latin-1")}
+
+    response = client.post("/api/v1/chat", headers=headers, json={"prompt": "대외비"})
+
+    assert response.status_code == 401
+    assert response.json() == {"detail": "유효한 API Key가 필요합니다."}
+    for value in filter(None, (gateway_api_key, supplied)):
+        assert value not in response.text
+        assert value not in caplog.text
+    inspect_prompt.assert_not_called()
+    upstream.assert_not_called()
+
+
+def test_chat_requires_api_key_before_reporting_malformed_json(gateway):
+    client, upstream = gateway
+    del client.headers["X-API-Key"]
+    response = client.post("/api/v1/chat", content="{", headers={"Content-Type": "application/json"})
+
+    assert response.status_code == 401
+    upstream.assert_not_called()
+
+
+def test_openapi_declares_api_key_only_for_chat(gateway):
+    client, _ = gateway
+    schema = client.get("/openapi.json").json()
+
+    assert schema["components"]["securitySchemes"]["APIKeyHeader"] == {
+        "type": "apiKey", "in": "header", "name": "X-API-Key",
+    }
+    assert schema["paths"]["/api/v1/chat"]["post"]["security"] == [{"APIKeyHeader": []}]
+    assert "security" not in schema["paths"]["/health"]["get"]
 
 
 @pytest.mark.parametrize(

@@ -1,17 +1,19 @@
 # AI Security Gateway
 
-Python과 FastAPI로 AI Security Gateway 백엔드를 단계적으로 만드는 개인 학습 프로젝트입니다. LAB 01에서는 서버 상태 확인과 채팅 요청 검증을, LAB 02-A에서는 로컬 Mock LLM으로의 HTTP 중계를 구현했습니다. LAB 02-B에서는 중계 전에 민감정보를 탐지하고 정보 유출 방지(DLP) 정책을 적용합니다.
+Python과 FastAPI로 AI Security Gateway 백엔드를 단계적으로 만드는 개인 학습 프로젝트입니다. LAB 01에서는 서버 상태 확인과 채팅 요청 검증을, LAB 02-A에서는 로컬 Mock LLM으로의 HTTP 중계를 구현했습니다. LAB 02-B에서는 중계 전에 민감정보를 탐지하고 정보 유출 방지(DLP) 정책을 적용합니다. LAB 02-C에서는 단일 API Key로 채팅 엔드포인트의 접근을 제어합니다.
 
 ## 프로젝트 구조
 
 ```text
 .
 ├── main.py             # Gateway 앱, 요청 검증, HTTP 중계
+├── auth.py             # X-API-Key 헤더 확인 및 키 비교
 ├── security.py         # 민감정보 탐지, 정책 적용, 마스킹
 ├── mock_llm.py         # 테스트용 Mock LLM 앱
 ├── tests/
 │   └── test_main.py    # 정상 및 비정상 API 요청 테스트
 ├── requirements.txt    # 실행 및 테스트에 필요한 패키지 버전
+├── .env.example        # 값이 비어 있는 환경변수 템플릿
 ├── .gitignore          # 가상환경, 캐시, 환경 변수 파일 제외 설정
 └── README.md           # 프로젝트와 실행 방법 안내
 ```
@@ -27,10 +29,13 @@ source aigw_env/bin/activate
 python -m uvicorn mock_llm:app --host 127.0.0.1 --port 8001
 ```
 
-두 번째 터미널에서 Gateway를 실행합니다.
+두 번째 터미널에서 `cp -n .env.example .env`를 실행하고 `.env`의 `GATEWAY_API_KEY=` 뒤에 본인의 키를 설정합니다. 키는 HTTP 헤더에 넣을 수 있는 영문자, 숫자, `-`, `_` 등으로 구성합니다. `.env`는 Git에서 제외되며, 아래 명령으로 환경변수에 내보냅니다.
 
 ```bash
 source aigw_env/bin/activate
+set -a
+source ./.env
+set +a
 DLP_POLICY=block python -m uvicorn main:app --host 127.0.0.1 --port 8000
 ```
 
@@ -38,9 +43,10 @@ Gateway는 기본적으로 `http://127.0.0.1:8001/generate`를 호출합니다. 
 
 ## HTTP 요청 중계
 
-1. 클라이언트가 Gateway의 `POST /api/v1/chat`에 JSON 본문으로 `prompt`를 보냅니다. Pydantic이 문자열 타입과 공백 이외의 문자가 있는지 확인합니다. 검증 실패 시 Gateway는 입력값을 제외한 `422` 응답을 반환하고 Mock LLM을 호출하지 않습니다.
-2. `security.py`가 프롬프트를 검사합니다. 차단 시 Gateway는 `403`을 즉시 반환합니다. 통과하거나 마스킹한 프롬프트는 httpx로 Mock LLM의 `POST /generate`에 전달합니다. 요청 타임아웃은 5초입니다.
-3. Gateway는 Mock LLM의 문자열 `response`와 DLP 처리 결과인 `security`를 반환합니다. 연결 실패, 비정상 HTTP 상태, 잘못된 JSON 또는 응답 형식은 `502`, 타임아웃은 `504`로 처리합니다.
+1. 클라이언트가 Gateway의 `POST /api/v1/chat`에 `X-API-Key` 헤더와 JSON 본문 `prompt`를 보냅니다. `auth.py`가 헤더 값을 `GATEWAY_API_KEY`와 `hmac.compare_digest`로 비교합니다. 헤더가 없거나 키가 일치하지 않거나 서버 키가 설정되지 않았으면 `401`을 반환하고 DLP와 Mock LLM 호출을 건너뜁니다. `GET /health`는 인증 없이 접근할 수 있습니다.
+2. Pydantic이 `prompt`의 문자열 타입과 공백 이외의 문자가 있는지 확인합니다. 검증 실패 시 Gateway는 입력값을 제외한 `422` 응답을 반환하고 Mock LLM을 호출하지 않습니다.
+3. `security.py`가 프롬프트를 검사합니다. 차단 시 Gateway는 `403`을 즉시 반환합니다. 통과하거나 마스킹한 프롬프트는 httpx로 Mock LLM의 `POST /generate`에 전달합니다. 요청 타임아웃은 5초입니다.
+4. Gateway는 Mock LLM의 문자열 `response`와 DLP 처리 결과인 `security`를 반환합니다. 연결 실패, 비정상 HTTP 상태, 잘못된 JSON 또는 응답 형식은 `502`, 타임아웃은 `504`로 처리합니다.
 
 ## DLP 정책
 
@@ -58,17 +64,20 @@ Gateway의 환경변수 `DLP_POLICY`로만 설정합니다. 생략하거나 지�
 
 ## API 호출 예시
 
-두 서버가 실행 중일 때 다른 터미널에서 호출합니다.
+두 서버가 실행 중일 때 프로젝트 루트의 다른 터미널에서 `.env`를 읽고 호출합니다.
 
 ```bash
+source ./.env
 curl http://127.0.0.1:8000/health
 curl http://127.0.0.1:8001/generate \
   -H 'Content-Type: application/json' \
   -d '{"prompt":"안녕하세요"}'
 curl http://127.0.0.1:8000/api/v1/chat \
+  -H "X-API-Key: $GATEWAY_API_KEY" \
   -H 'Content-Type: application/json' \
   -d '{"prompt":"안녕하세요"}'
 curl -i http://127.0.0.1:8000/api/v1/chat \
+  -H "X-API-Key: $GATEWAY_API_KEY" \
   -H 'Content-Type: application/json' \
   -d '{"prompt":" "}'
 ```
@@ -79,12 +88,20 @@ curl -i http://127.0.0.1:8000/api/v1/chat \
 | `POST /generate` | `{"response":"[Mock LLM] 테스트용 응답입니다."}` |
 | `POST /api/v1/chat` (기본 정책) | `{"response":"[Mock LLM] 테스트용 응답입니다.","security":{"policy":"block","action":"allow","detected_types":[]}}` |
 
+### Swagger UI에서 인증 확인
+
+1. 브라우저에서 `http://127.0.0.1:8000/docs`를 엽니다.
+2. `POST /api/v1/chat`에서 **Try it out**을 누르고 `{"prompt":"안녕하세요"}`를 입력한 뒤 **Execute**를 누릅니다. 인증 설정이 없으면 `401`이 반환됩니다.
+3. 상단 **Authorize**에서 `X-API-Key`의 **Value**에 `.env`에 설정한 키 값을 입력하고 **Authorize**, **Close**를 차례로 누릅니다.
+4. 같은 요청을 실행하면 `200`과 Mock LLM 응답이 표시됩니다. **Authorize**에서 로그아웃한 뒤 `GET /health`를 실행하면 인증 없이 `200`을 확인할 수 있습니다.
+
 ### BLOCK과 MASK 직접 확인
 
 Mock LLM을 실행한 상태에서 아래 요청을 보냅니다. BLOCK Gateway에서는 `403`과 `action: block`이 반환되며 Mock LLM 터미널에 이 요청에 대한 `POST /generate` 접근 로그가 생기지 않습니다.
 
 ```bash
 curl -i http://127.0.0.1:8000/api/v1/chat \
+  -H "X-API-Key: $GATEWAY_API_KEY" \
   -H 'Content-Type: application/json' \
   -d '{"prompt":"lab-user@example.test 또는 010-0000-0000으로 연락"}'
 ```
@@ -107,3 +124,5 @@ python -m pytest -q
 ```
 
 테스트는 헬스 체크, 정상 중계와 공백 보존, 환경변수로 지정한 URL, 입력 검증 실패 시 LLM 미호출, 연결 오류와 타임아웃, 비정상 상태 및 잘못된 응답 본문, Mock LLM 응답을 검증합니다. DLP 테스트에서는 가상의 연락처를 사용해 차단 시 Mock LLM 호출이 없는지, 마스킹 시 실제 HTTP 요청 본문에 치환값이 들어가는지, 검증 오류에서 원본 입력이 노출되지 않는지 확인합니다.
+
+인증 테스트는 pytest 실행 중 임시 키를 생성합니다. 요청 키의 누락·불일치, 서버 키의 누락·빈 값에서 `401`을 반환하고 DLP와 Mock LLM을 호출하지 않는지 확인합니다. OpenAPI의 채팅 인증 설정과 Mock LLM 요청 헤더도 검증합니다.

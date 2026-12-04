@@ -9,6 +9,7 @@ from fastapi.responses import JSONResponse
 from pydantic import BaseModel, StrictStr, field_validator
 from starlette.requests import Request
 
+from auth import api_key_header, require_api_key
 from security import SecurityResult, inspect_prompt
 
 app = FastAPI(title="AI Security Gateway")
@@ -17,13 +18,17 @@ LLM_TIMEOUT_SECONDS = 5.0
 
 
 @app.exception_handler(RequestValidationError)
-async def invalid_request(_request: Request, exc: RequestValidationError) -> JSONResponse:
+async def invalid_request(request: Request, exc: RequestValidationError) -> JSONResponse:
+    errors = exc.errors()
+    if any(error["type"] == "json_invalid" for error in errors):
+        # FastAPI can reject malformed JSON before resolving route dependencies.
+        await require_api_key(await api_key_header(request))
     detail = [
         {
             "loc": ["body", "prompt"] if error["loc"] == ("body", "prompt") else ["body"],
             "msg": "요청 본문 또는 prompt 값이 올바르지 않습니다.",
         }
-        for error in exc.errors()
+        for error in errors
     ]
     return JSONResponse(status_code=422, content={"detail": detail})
 
@@ -57,7 +62,14 @@ async def get_llm_client() -> AsyncIterator[httpx.AsyncClient]:
         yield client
 
 
-@app.post("/api/v1/chat", responses={403: {"description": "DLP 정책에 따라 차단됨"}})
+@app.post(
+    "/api/v1/chat",
+    dependencies=[Depends(require_api_key)],
+    responses={
+        401: {"description": "유효한 API Key가 필요함"},
+        403: {"description": "DLP 정책에 따라 차단됨"},
+    },
+)
 async def chat(
     request: ChatRequest,
     client: Annotated[httpx.AsyncClient, Depends(get_llm_client)],

@@ -261,3 +261,97 @@ def test_validation_response_omits_sensitive_input(gateway, body, caplog):
         assert value not in response.text
         assert value not in caplog.text
     upstream.assert_not_called()
+
+
+@pytest.mark.parametrize(
+    ("policy", "prompt", "authenticated", "upstream_error", "expected"),
+    [
+        ("block", "hello", True, None, (True, "block", "allow", [], 200)),
+        ("block", "demo@example.test", True, None, (True, "block", "block", ["EMAIL"], 403)),
+        ("mask", "demo@example.test", True, None, (True, "mask", "mask", ["EMAIL"], 200)),
+        ("mask", "demo@example.test", True, httpx.ConnectError, (True, "mask", "error", ["EMAIL"], 502)),
+        ("block", "hello", True, httpx.ReadTimeout, (True, "block", "error", [], 504)),
+        ("block", " ", True, None, (True, None, "invalid", None, 422)),
+        ("block", None, True, None, (True, None, "invalid", None, 422)),
+        ("block", "hello", False, None, (False, None, "denied", None, 401)),
+        ("block", None, False, None, (False, None, "denied", None, 401)),
+    ],
+)
+def test_audit_records_chat_outcome(gateway, monkeypatch, audit_writer, policy, prompt,
+                                    authenticated, upstream_error, expected):
+    client, upstream = gateway
+    monkeypatch.setenv("DLP_POLICY", policy)
+    if not authenticated:
+        del client.headers["X-API-Key"]
+    if upstream_error:
+        upstream.side_effect = upstream_error("mock upstream error")
+
+    if prompt is None:
+        response = client.post("/api/v1/chat", content="{", headers={"Content-Type": "application/json"})
+    else:
+        response = client.post("/api/v1/chat", json={"prompt": prompt})
+
+    assert response.status_code == expected[-1]
+    audit_writer.assert_awaited_once()
+    record = audit_writer.await_args.args[0]
+    assert (record.auth_success, record.policy, record.action, record.detected_types, record.status_code) == expected
+    assert record.request_id.version == 4
+    assert record.created_at.utcoffset().total_seconds() == 0
+    assert record.latency_ms >= 0
+
+
+def test_audit_skips_other_endpoints(gateway, audit_writer):
+    client, _ = gateway
+    assert client.get("/health").status_code == 200
+    assert client.get("/openapi.json").status_code == 200
+    assert client.get("/api/v1/chat").status_code == 405
+    audit_writer.assert_not_awaited()
+
+
+def test_unhandled_chat_failure_records_unchecked_dlp(gateway, monkeypatch, audit_writer):
+    monkeypatch.setattr("main.inspect_prompt", Mock(side_effect=RuntimeError("mock internal error")))
+    with TestClient(app, headers=gateway[0].headers, raise_server_exceptions=False) as client:
+        assert client.post("/api/v1/chat", json={"prompt": "hello"}).status_code == 500
+
+    audit_writer.assert_awaited_once()
+    record = audit_writer.await_args.args[0]
+    assert (record.auth_success, record.policy, record.action, record.detected_types, record.status_code) == (
+        True, None, "error", None, 500,
+    )
+
+
+def test_database_failure_preserves_dlp_response(gateway, monkeypatch, caplog):
+    import psycopg
+    from unittest.mock import AsyncMock
+
+    from database import save_request_log
+
+    client, upstream = gateway
+    secret = token_urlsafe()
+    monkeypatch.setenv("DB_PASSWORD", secret)
+    monkeypatch.setenv("DB_NAME", "unused")
+    monkeypatch.setenv("DB_USER", "unused")
+    connect = AsyncMock(side_effect=psycopg.OperationalError(secret))
+    monkeypatch.setattr(psycopg.AsyncConnection, "connect", connect)
+    monkeypatch.setattr("main.save_request_log", save_request_log)
+
+    assert client.post("/api/v1/chat", json={"prompt": "demo@example.test"}).status_code == 403
+    connect.assert_awaited_once()
+    upstream.assert_not_called()
+    assert "요청 감사 로그를 PostgreSQL에 저장하지 못했습니다." in caplog.text
+    assert secret not in caplog.text
+
+
+def test_audit_leaves_authentication_unset_when_body_decoding_fails(gateway, audit_writer):
+    client, upstream = gateway
+    response = client.post(
+        "/api/v1/chat", content=bytes([255]), headers={"Content-Type": "application/json"},
+    )
+
+    assert response.status_code == 400
+    upstream.assert_not_called()
+    audit_writer.assert_awaited_once()
+    record = audit_writer.await_args.args[0]
+    assert (record.auth_success, record.policy, record.action, record.detected_types, record.status_code) == (
+        None, None, "error", None, 400,
+    )

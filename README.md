@@ -1,6 +1,6 @@
 # AI Security Gateway
 
-Python과 FastAPI로 AI Security Gateway 백엔드를 단계적으로 만드는 개인 학습 프로젝트입니다. LAB 01에서는 서버 상태 확인과 채팅 요청 검증을, LAB 02-A에서는 로컬 Mock LLM으로의 HTTP 중계를 구현했습니다. LAB 02-B에서는 중계 전에 민감정보를 탐지하고 정보 유출 방지(DLP) 정책을 적용합니다. LAB 02-C에서는 단일 API Key로 채팅 엔드포인트의 접근을 제어합니다.
+Python과 FastAPI로 AI Security Gateway 백엔드를 단계적으로 만드는 개인 학습 프로젝트입니다. LAB 01에서는 서버 상태 확인과 채팅 요청 검증을, LAB 02-A에서는 로컬 Mock LLM으로의 HTTP 중계를 구현했습니다. LAB 02-B에서는 중계 전에 민감정보를 탐지하고 정보 유출 방지(DLP) 정책을 적용합니다. LAB 02-C에서는 단일 API Key로 채팅 엔드포인트의 접근을 제어합니다. LAB 03-A에서는 채팅 요청의 처리 결과를 PostgreSQL 16에 감사 기록으로 저장합니다.
 
 ## 프로젝트 구조
 
@@ -9,14 +9,33 @@ Python과 FastAPI로 AI Security Gateway 백엔드를 단계적으로 만드는 
 ├── main.py             # Gateway 앱, 요청 검증, HTTP 중계
 ├── auth.py             # X-API-Key 헤더 확인 및 키 비교
 ├── security.py         # 민감정보 탐지, 정책 적용, 마스킹
+├── database.py         # psycopg 비동기 연결 및 감사 로그 저장
+├── schema.sql          # 재실행 가능한 PostgreSQL 테이블 초기화
 ├── mock_llm.py         # 테스트용 Mock LLM 앱
 ├── tests/
-│   └── test_main.py    # 정상 및 비정상 API 요청 테스트
+│   ├── conftest.py    # 기본 테스트의 DB 모킹 및 통합 테스트 옵션
+│   ├── test_main.py   # API 동작 및 감사 로그 검증
+│   └── test_postgres.py # 실제 PostgreSQL 저장 통합 테스트
+├── pytest.ini          # PostgreSQL 통합 테스트 마커
 ├── requirements.txt    # 실행 및 테스트에 필요한 패키지 버전
-├── .env.example        # 값이 비어 있는 환경변수 템플릿
+├── .env.example        # 인증 및 PostgreSQL 환경변수 예시
 ├── .gitignore          # 가상환경, 캐시, 환경 변수 파일 제외 설정
 └── README.md           # 프로젝트와 실행 방법 안내
 ```
+
+## PostgreSQL 초기화
+
+PostgreSQL 16에서 `aigw_user` 역할과 `aigw_db`를 준비합니다. 초기화에 사용하는 역할은 대상 DB의 `public` 스키마에 테이블을 생성할 권한이 필요합니다. 기존 `.env`의 `DB_HOST`, `DB_PORT`, `DB_NAME`, `DB_USER`, `DB_PASSWORD`를 확인한 뒤 프로젝트 루트에서 실행합니다. `psql -W`가 요청하면 DB 비밀번호를 입력합니다.
+
+```bash
+set -a
+source ./.env
+set +a
+psql -X -W -h "$DB_HOST" -p "$DB_PORT" -U "$DB_USER" -d "$DB_NAME" \
+  -v ON_ERROR_STOP=1 -f schema.sql
+```
+
+`schema.sql`은 `CREATE TABLE IF NOT EXISTS`를 사용합니다. 재실행해도 기존 행을 보존합니다. 기존 테이블의 열 구성을 변경하는 마이그레이션은 별도로 적용해야 합니다.
 
 ## 서버 실행
 
@@ -29,7 +48,7 @@ source aigw_env/bin/activate
 python -m uvicorn mock_llm:app --host 127.0.0.1 --port 8001
 ```
 
-두 번째 터미널에서 `cp -n .env.example .env`를 실행하고 `.env`의 `GATEWAY_API_KEY=` 뒤에 본인의 키를 설정합니다. 키는 HTTP 헤더에 넣을 수 있는 영문자, 숫자, `-`, `_` 등으로 구성합니다. `.env`는 Git에서 제외되며, 아래 명령으로 환경변수에 내보냅니다.
+두 번째 터미널에서 `.env`가 없으면 `cp -n .env.example .env`로 만듭니다. DB 설정을 채우고 `.env`의 `GATEWAY_API_KEY=` 뒤에 본인의 키를 설정합니다. 키는 HTTP 헤더에 넣을 수 있는 영문자, 숫자, `-`, `_` 등으로 구성합니다. `.env`는 Git에서 제외되며, 아래 명령으로 환경변수에 내보냅니다.
 
 ```bash
 source aigw_env/bin/activate
@@ -126,3 +145,55 @@ python -m pytest -q
 테스트는 헬스 체크, 정상 중계와 공백 보존, 환경변수로 지정한 URL, 입력 검증 실패 시 LLM 미호출, 연결 오류와 타임아웃, 비정상 상태 및 잘못된 응답 본문, Mock LLM 응답을 검증합니다. DLP 테스트에서는 가상의 연락처를 사용해 차단 시 Mock LLM 호출이 없는지, 마스킹 시 실제 HTTP 요청 본문에 치환값이 들어가는지, 검증 오류에서 원본 입력이 노출되지 않는지 확인합니다.
 
 인증 테스트는 pytest 실행 중 임시 키를 생성합니다. 요청 키의 누락·불일치, 서버 키의 누락·빈 값에서 `401`을 반환하고 DLP와 Mock LLM을 호출하지 않는지 확인합니다. OpenAPI의 채팅 인증 설정과 Mock LLM 요청 헤더도 검증합니다.
+
+
+### PostgreSQL 통합 테스트
+
+테스트 전용 `aigw_test_db`를 준비합니다. 테스트 역할에는 해당 DB의 `public` 스키마에 테이블을 생성하고 감사 행을 삽입·조회·삭제할 수 있는 권한이 필요합니다. 아래에서 테스트 DB에 접속할 비밀번호를 직접 입력합니다. 기본 pytest 실행에서는 PostgreSQL 테스트를 건너뜁니다.
+
+```bash
+source aigw_env/bin/activate
+read -rs -p '테스트 DB 비밀번호: ' DB_PASSWORD
+printf '\n'
+DB_HOST=127.0.0.1 DB_PORT=5432 DB_USER=aigw_user DB_PASSWORD="$DB_PASSWORD" \
+  TEST_DB_NAME=aigw_test_db python -m pytest -q --postgres -m postgres
+unset DB_PASSWORD
+```
+
+테스트는 `TEST_DB_NAME`이 `aigw_test_db`인 경우에만 진행합니다. 연결 대상을 이 이름으로 고정하고 스키마 초기화와 감사 로그 저장에 사용하는 연결에서 각각 `current_database()`를 확인합니다. 스키마를 두 번 실행해 재실행 가능 여부를 확인한 뒤, Mock LLM을 사용해 요청을 보내고 저장된 행을 검증합니다. 종료 시 테스트 요청의 UUID에 해당하는 행만 삭제합니다.
+
+## 요청 감사 로그
+
+`POST /api/v1/chat`의 미들웨어가 요청 시작 시 UUID와 UTC 시각을 만들고, 인증과 DLP 결과를 요청 상태에서 읽습니다. 응답 상태가 결정되면 경과 시간을 계산하고 `database.py`에 저장을 한 번 요청합니다. 예상치 못한 처리 예외도 `500/error`로 기록을 시도합니다. 인증 거부 처리에는 잘못된 JSON에 대한 기존 인증 확인 경로도 포함됩니다.
+
+| 열 | PostgreSQL 타입 | 저장 내용 |
+| --- | --- | --- |
+| `request_id` | `UUID` | 서버에서 생성한 요청 ID이자 기본 키 |
+| `created_at` | `TIMESTAMPTZ` | 요청 처리 시작 시각 |
+| `auth_success` | `BOOLEAN` | 인증 성공은 `true`, 실패는 `false`, 미수행은 `NULL` |
+| `policy` | `TEXT` | 실제 적용한 DLP 정책. 검사 결과가 없으면 `NULL` |
+| `action` | `TEXT` | `allow`, `block`, `mask`, `denied`, `invalid`, `error` |
+| `detected_types` | `TEXT[]` | 탐지 유형만 저장. 검사 후 탐지 없음은 빈 배열, 검사 결과 없음은 `NULL` |
+| `status_code` | `INTEGER` | HTTP 응답 상태 코드 |
+| `latency_ms` | `BIGINT` | 감사 DB 저장을 시작하기 전까지의 처리 시간(ms) |
+
+LLM 오류에서는 `action=error`로 기록하고 이미 수행한 DLP 검사의 정책과 탐지 유형은 보존합니다. 감사 레코드는 위 표의 메타데이터로 구성되며 프롬프트, 민감정보 원본, API Key, DB 비밀번호, LLM 응답 원문을 담지 않습니다.
+
+psycopg 3 비동기 연결에서 바인딩된 파라미터로 INSERT를 실행합니다. 연결 컨텍스트가 성공 시 커밋하고 실행 오류 시 롤백하며 연결을 닫습니다. 연결과 SQL 명령에 각각 2초 제한을 두고, 저장 작업에는 4초 타임아웃을 설정합니다. 응답 전 저장을 시도하므로 실제 클라이언트 대기에는 DB 처리 시간도 포함될 수 있습니다.
+
+감사 기록은 **best-effort** 방식입니다. DB 접속이나 저장이 실패하면 민감정보와 DB 오류 상세를 제외한 고정 경고를 남기며, 기존 보안 정책과 HTTP 응답은 그대로 적용합니다. DB 장애나 프로세스 종료 등으로 감사 기록이 누락될 수 있습니다. 자동 재시도와 로그 보존 기간은 이 LAB 범위에 포함되지 않습니다.
+
+### SQL 조회와 직접 검증
+
+두 서버를 실행한 상태에서 API 호출 예시를 실행한 뒤 `.env`를 불러온 터미널에서 감사 메타데이터를 조회합니다.
+
+```bash
+psql -X -W -h "$DB_HOST" -p "$DB_PORT" -U "$DB_USER" -d "$DB_NAME" -P null='NULL' -c '
+SELECT request_id, created_at, auth_success, policy, action,
+       detected_types, status_code, latency_ms
+FROM public.request_logs
+ORDER BY created_at DESC
+LIMIT 20;'
+```
+
+정상 요청은 `200/allow`, 키를 생략한 요청은 `401/denied`, 빈 프롬프트는 `422/invalid`로 확인합니다. BLOCK과 MASK 예시에서는 각각 `403/block`, `200/mask`를 확인합니다. Mock LLM을 중지한 뒤 통과 가능한 요청을 보내면 `502/error`를 확인할 수 있습니다. 테스트별 요청은 위 통합 테스트에서 서비스 DB와 분리해 검증할 수 있습니다.

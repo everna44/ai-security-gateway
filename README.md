@@ -1,6 +1,6 @@
 # AI Security Gateway
 
-Python과 FastAPI로 AI Security Gateway 백엔드를 단계적으로 만드는 개인 학습 프로젝트입니다. LAB 01에서는 서버 상태 확인과 채팅 요청 검증을, LAB 02-A에서는 로컬 Mock LLM으로의 HTTP 중계를 구현했습니다. LAB 02-B에서는 중계 전에 민감정보를 탐지하고 정보 유출 방지(DLP) 정책을 적용합니다. LAB 02-C에서는 단일 API Key로 채팅 엔드포인트의 접근을 제어합니다. LAB 03-A에서는 채팅 요청의 처리 결과를 PostgreSQL 16에 감사 기록으로 저장합니다.
+Python과 FastAPI로 AI Security Gateway 백엔드를 단계적으로 만드는 개인 학습 프로젝트입니다. LAB 01에서는 서버 상태 확인과 채팅 요청 검증을, LAB 02-A에서는 로컬 Mock LLM으로의 HTTP 중계를 구현했습니다. LAB 02-B에서는 중계 전에 민감정보를 탐지하고 정보 유출 방지(DLP) 정책을 적용합니다. LAB 02-C에서는 단일 API Key로 채팅 엔드포인트의 접근을 제어합니다. LAB 03-A에서는 채팅 요청의 처리 결과를 PostgreSQL 16에 감사 기록으로 저장합니다. LAB 03-B에서는 Gateway, Mock LLM, PostgreSQL을 Docker Compose로 함께 실행합니다.
 
 ## 프로젝트 구조
 
@@ -18,12 +18,16 @@ Python과 FastAPI로 AI Security Gateway 백엔드를 단계적으로 만드는 
 │   └── test_postgres.py # 실제 PostgreSQL 저장 통합 테스트
 ├── pytest.ini          # PostgreSQL 통합 테스트 마커
 ├── requirements.txt    # 실행 및 테스트에 필요한 패키지 버전
+├── Dockerfile          # Gateway와 Mock LLM이 공유하는 Python 이미지
+├── compose.yaml        # 서비스, 헬스 체크, PostgreSQL 볼륨 구성
+├── .dockerignore       # 이미지 빌드에 필요한 파일만 컨텍스트에 포함
+├── .env.docker.example # Docker Compose 환경변수 예시
 ├── .env.example        # 인증 및 PostgreSQL 환경변수 예시
 ├── .gitignore          # 가상환경, 캐시, 환경 변수 파일 제외 설정
 └── README.md           # 프로젝트와 실행 방법 안내
 ```
 
-## PostgreSQL 초기화
+## PostgreSQL 초기화 (Ubuntu 직접 실행)
 
 PostgreSQL 16에서 `aigw_user` 역할과 `aigw_db`를 준비합니다. 초기화에 사용하는 역할은 대상 DB의 `public` 스키마에 테이블을 생성할 권한이 필요합니다. 기존 `.env`의 `DB_HOST`, `DB_PORT`, `DB_NAME`, `DB_USER`, `DB_PASSWORD`를 확인한 뒤 프로젝트 루트에서 실행합니다. `psql -W`가 요청하면 DB 비밀번호를 입력합니다.
 
@@ -37,7 +41,7 @@ psql -X -W -h "$DB_HOST" -p "$DB_PORT" -U "$DB_USER" -d "$DB_NAME" \
 
 `schema.sql`은 `CREATE TABLE IF NOT EXISTS`를 사용합니다. 재실행해도 기존 행을 보존합니다. 기존 테이블의 열 구성을 변경하는 마이그레이션은 별도로 적용해야 합니다.
 
-## 서버 실행
+## 서버 실행 (Ubuntu 직접 실행)
 
 Ubuntu와 Python 3.12 환경에서 프로젝트 루트에 있는 `aigw_env`를 활성화합니다. 패키지를 설치해야 하는 경우에만 `python -m pip install -r requirements.txt`를 실행합니다. 로컬 Mock 서버는 API 키나 결제 설정 없이 실행됩니다.
 
@@ -60,6 +64,80 @@ DLP_POLICY=block python -m uvicorn main:app --host 127.0.0.1 --port 8000
 
 Gateway는 기본적으로 `http://127.0.0.1:8001/generate`를 호출합니다. 주소를 바꾸려면 Gateway 실행 환경에서 `LLM_API_URL`에 경로를 포함한 전체 URL을 설정합니다.
 
+## LAB 03-B Docker Compose 실행
+
+| 서비스 | 역할 | 접속 주소 |
+| --- | --- | --- |
+| `gateway` | FastAPI 인증, DLP, 중계, 감사 기록 | 호스트 `127.0.0.1:8000` → 컨테이너 `0.0.0.0:8000` |
+| `mock-llm` | 테스트용 Mock LLM | Compose 네트워크의 `http://mock-llm:8001/generate` |
+| `postgres` | PostgreSQL 16 감사 로그 DB | Compose 네트워크의 `postgres:5432` |
+
+Gateway와 Mock LLM은 동일한 Python 3.12 이미지를 공유하고 각자의 Uvicorn 명령을 비관리자 계정으로 실행합니다. Mock LLM과 PostgreSQL에는 호스트 포트 매핑이 없습니다. Gateway는 두 서비스의 헬스 체크가 통과한 뒤 시작합니다. PostgreSQL은 TCP 연결 준비 상태를, Python 서비스는 각자의 HTTP 엔드포인트를 확인합니다. Gateway의 `/health`는 웹 프로세스의 응답 여부를 확인하며, 요청 중계와 감사 로그 저장은 아래 절차로 확인합니다.
+
+### 환경변수 설정
+
+프로젝트 루트에서 예시를 복사한 뒤 편집기로 `.env.docker`를 엽니다. Ubuntu 직접 실행에는 기존 `.env`를 계속 사용합니다. Compose 명령은 프로젝트 루트의 새 터미널에서 실행합니다. 셸에 내보낸 동일한 이름의 환경변수는 `--env-file` 값보다 우선합니다.
+
+```bash
+cp -n .env.docker.example .env.docker
+chmod 600 .env.docker
+```
+
+| 항목 | 설정 |
+| --- | --- |
+| `GATEWAY_API_KEY` | 직접 생성한 키. HTTP 헤더에서 사용할 수 있도록 영문자, 숫자, `-`, `_` 등을 사용합니다. |
+| `DB_PASSWORD` | Docker PostgreSQL 전용 비밀번호. 키와 별도로 생성하며, 영문자와 숫자로 구성된 긴 값을 사용하면 Compose 보간과 인용 처리를 피할 수 있습니다. |
+| `DB_NAME`, `DB_USER` | 예시의 `aigw_docker_db`, `aigw_docker_user`를 사용하거나 최초 실행 전에 변경합니다. |
+| `DLP_POLICY` | `block`(기본), `mask`, `allow` 중 선택합니다. |
+
+Compose가 Gateway의 `LLM_API_URL`, `DB_HOST`, `DB_PORT`를 서비스 주소로 설정합니다. PostgreSQL은 빈 `postgres-data` 볼륨을 처음 초기화할 때 읽기 전용으로 마운트된 `schema.sql`을 실행해 `public.request_logs`를 만듭니다. 초기화 후 환경변수 파일에서 DB 이름, 사용자, 비밀번호를 바꿔도 볼륨에 저장된 DB 설정은 자동 갱신되지 않습니다. 변경이 필요하면 PostgreSQL에서 해당 설정도 함께 관리합니다.
+
+### 시작 및 상태 확인
+
+Ubuntu에서 직접 실행 중인 Gateway가 포트 8000을 사용하고 있으면 해당 Gateway를 먼저 종료합니다. Ubuntu의 PostgreSQL은 계속 실행해도 됩니다.
+
+```bash
+sudo docker compose --env-file .env.docker up -d --build --wait
+sudo docker compose --env-file .env.docker ps
+curl -fsS http://127.0.0.1:8000/health
+```
+
+`ps`에서 세 서비스가 `healthy`인지 확인합니다. 호스트 포트 매핑은 Gateway의 `127.0.0.1:8000`에만 표시됩니다. `/health`는 `{"status":"ok"}`를 반환합니다.
+
+### Swagger UI에서 인증과 DLP 확인
+
+1. 브라우저에서 `http://127.0.0.1:8000/docs`를 엽니다.
+2. `POST /api/v1/chat`의 **Try it out**에서 `{"prompt":"안녕하세요"}`를 인증 없이 실행해 `401`을 확인합니다.
+3. **Authorize**에서 `.env.docker`에 설정한 키를 입력한 뒤 같은 요청을 실행합니다. `200`, `[Mock LLM]` 응답, `security.action`의 `allow`를 확인합니다.
+4. 기본 `block` 정책에서 `{"prompt":"lab-user@example.test"}`를 실행해 `403`과 `detail.security.action`의 `block`을 확인합니다.
+
+### 감사 로그 조회와 볼륨 유지 검증
+
+Swagger 요청을 보낸 뒤 PostgreSQL 컨테이너 안에서 아래 조회를 실행합니다. `200/allow`, `401/denied`, `403/block` 행과 그중 하나의 `request_id`를 확인합니다.
+
+```bash
+sudo docker compose --env-file .env.docker exec -T postgres sh -c \
+  'psql -X -v ON_ERROR_STOP=1 -U "$POSTGRES_USER" -d "$POSTGRES_DB"' <<'SQL'
+SELECT request_id, created_at, auth_success, policy, action, status_code
+FROM public.request_logs
+ORDER BY created_at DESC
+LIMIT 20;
+SQL
+```
+
+같은 프로젝트 루트에서 컨테이너를 제거하고 재생성합니다. `down`은 named volume을 보존합니다.
+
+```bash
+sudo docker compose --env-file .env.docker down
+sudo docker compose --env-file .env.docker up -d --build --wait
+```
+
+새 API 요청을 보내기 전에 위 SQL을 다시 실행해 앞서 확인한 `request_id`의 행이 남아 있는지 확인합니다. 서비스만 일시 정지할 때는 `sudo docker compose --env-file .env.docker stop`을 사용합니다. 컨테이너와 Compose 네트워크를 정리하며 데이터를 보존할 때는 위의 `down` 명령을 사용합니다.
+
+### 로컬 실습 환경의 보안 범위
+
+Gateway와 Mock LLM 간 통신 및 호스트의 Gateway 접속은 평문 HTTP를 사용합니다. 단일 API Key로 채팅 접근을 제어하며, Docker 관리 권한이 있는 사용자는 실행 중인 컨테이너의 환경변수에 접근할 수 있습니다. 초기화에 사용한 PostgreSQL 계정은 관리자 권한을 가지며 Gateway도 이 계정을 사용합니다. 실제 비밀 값은 런타임에 주입되고 이미지 빌드에는 필요한 Python 모듈과 의존성 목록만 전달됩니다. 이 구성은 로컬 실습용이며 운영 환경에는 TLS, 별도 비밀 관리, 최소 권한 DB 계정이 필요합니다.
+
 ## HTTP 요청 중계
 
 1. 클라이언트가 Gateway의 `POST /api/v1/chat`에 `X-API-Key` 헤더와 JSON 본문 `prompt`를 보냅니다. `auth.py`가 헤더 값을 `GATEWAY_API_KEY`와 `hmac.compare_digest`로 비교합니다. 헤더가 없거나 키가 일치하지 않거나 서버 키가 설정되지 않았으면 `401`을 반환하고 DLP와 Mock LLM 호출을 건너뜁니다. `GET /health`는 인증 없이 접근할 수 있습니다.
@@ -81,7 +159,7 @@ Gateway의 환경변수 `DLP_POLICY`로만 설정합니다. 생략하거나 지�
 
 정규표현식은 일반적인 이메일과 국내 `01x` 휴대전화 번호의 연속 숫자, 하이픈 또는 공백 표기를 탐지합니다. 국제번호, 비표준 이메일 표기, 글자를 끼워 넣은 번호 등은 놓칠 수 있고 형식만 비슷한 값도 감지할 수 있습니다. 기밀 여부는 지정한 문자열의 포함 여부로 판단하므로 목록 밖 표현과 문맥에 따른 기밀 여부는 판단할 수 없습니다.
 
-## API 호출 예시
+## API 호출 예시 (Ubuntu 직접 실행)
 
 두 서버가 실행 중일 때 프로젝트 루트의 다른 터미널에서 `.env`를 읽고 호출합니다.
 

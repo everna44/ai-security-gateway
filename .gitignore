@@ -1,8 +1,10 @@
 aigw_env/
 .venv/
+venv/
 __pycache__/
 .pytest_cache/
-*.pyc
+*.py[cod]
 .env
 .env.*
 !.env.example
+!.env.docker.example

@@ -1,7 +1,7 @@
 ============================= test session starts ==============================
-platform linux -- Python 3.12.3, pytest-9.2.0, pluggy-1.7.0 -- /home/everna44/ai-security-gateway/aigw_env/bin/python
+platform linux -- Python 3.12.3, pytest-9.2.0, pluggy-1.7.0 -- /home/user/ai-security-gateway/aigw_env/bin/python
 cachedir: .pytest_cache
-rootdir: /home/everna44/ai-security-gateway
+rootdir: /home/user/ai-security-gateway
 plugins: anyio-4.16.0
 collecting ... collected 43 items
 
@@ -51,7 +51,7 @@ tests/test_main.py::test_validation_response_omits_sensitive_input[{"prompt": "l
 
 =============================== warnings summary ===============================
 aigw_env/lib/python3.12/site-packages/fastapi/testclient.py:1
-  /home/everna44/ai-security-gateway/aigw_env/lib/python3.12/site-packages/fastapi/testclient.py:1: StarletteDeprecationWarning: Using `httpx` with `starlette.testclient` is deprecated; install `httpx2` instead.
+  /home/user/ai-security-gateway/aigw_env/lib/python3.12/site-packages/fastapi/testclient.py:1: StarletteDeprecationWarning: Using `httpx` with `starlette.testclient` is deprecated; install `httpx2` instead.
     from starlette.testclient import TestClient as TestClient  # noqa
 
 -- Docs: https://docs.pytest.org/en/stable/how-to/capture-warnings.html

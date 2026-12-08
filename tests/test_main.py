@@ -181,6 +181,28 @@ def test_mock_llm_returns_labeled_response():
 
 
 @pytest.mark.parametrize(
+    ("body", "location"),
+    [
+        ('{"prompt": ["lab-user@example.test", "010-0000-0000"]}', ["body", "prompt"]),
+        ('{"prompt": "lab-user@example.test 010-0000-0000"', ["body"]),
+    ],
+)
+def test_mock_llm_validation_response_omits_sensitive_input(body, location, caplog):
+    with TestClient(mock_app) as client:
+        response = client.post(
+            "/generate", content=body, headers={"Content-Type": "application/json"},
+        )
+
+    assert response.status_code == 422
+    assert response.json() == {
+        "detail": [{"loc": location, "msg": "요청 본문 또는 prompt 값이 올바르지 않습니다."}],
+    }
+    for value in ("lab-user@example.test", "010-0000-0000"):
+        assert value not in response.text
+        assert value not in caplog.text
+
+
+@pytest.mark.parametrize(
     ("policy", "prompt", "detected_types"),
     [
         (None, "lab-user@example.test", ["EMAIL"]),
